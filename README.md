@@ -10,9 +10,9 @@
 
 |![home_page](images/home_page.png)| ![library_page](images/library_page.png) |
 | --- | --- |
-|插件首页，快速访问历史记录，书签和影视内容|片库，观看电影、电视剧、动画片和特别节目|
+|插件首页，快速访问历史记录，书签和影视内容|片库，观看纪录片、电视剧、动画片和特别节目|
 |![live_page](images/live_page.png)|![play_page](images/play_page.png)|
-|片库，观看电影、电视剧、动画片和特别节目|播放，支持播放列表视频快进|
+|直播，浏览中央广播电视总台的直播|播放，支持播放列表视频快进|
 
 
 ## 许可证

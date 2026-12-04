@@ -208,14 +208,63 @@ def _poster_of(page_url, timeout=8):
     return abs_url(m.group(1)) if m else ""
 
 
-def fill_thumbs(items, workers=16, deadline=6.0, limit=20):
-    """首页是新闻门户，多数条目没有配图；并发去视频页补封面，超时就放弃。
+# 央视网各页面共用的默认分享图，不是真实封面
+_GENERIC_IMG = ("1632795780652", "1567091790028491", "/2021/9/28/")
+
+
+def _is_generic(url):
+    return bool(url) and any(k in url for k in _GENERIC_IMG)
+
+
+def poster_via_info(page_url, timeout=10):
+    """拿真实封面：先取 guid，再查视频信息接口的 image 字段。
+
+    2.3.5：首页那些「今日热门 / 片库 / 看点 / 收视TOP榜」的条目，
+    视频页里根本没有配图（只有一个 2021 年的通用分享图），
+    但 getHttpVideoInfo.do 的 image 字段是真实封面（fmspic/日期/guid-1.jpg）。
+    实测 6 个样本全部命中。
+    """
+    if not page_url:
+        return ""
+    try:
+        guid = page_guid(page_url)
+    except Exception:
+        return ""
+    try:
+        info = video_info(guid, referer=page_url)
+    except Exception:
+        return ""
+    img = (info.get("image") or "").strip()
+    if img.startswith("//"):
+        img = "https:" + img
+    if not img.startswith("http") or _is_generic(img):
+        return ""
+    return img
+
+
+def _cover_of(item, timeout=10):
+    """补一个条目的封面：先走视频信息接口，失败再退回抓页面。"""
+    url = item.get("url") or ""
+    cover = poster_via_info(url, timeout=timeout)
+    if cover:
+        return cover
+    cover = _poster_of(url, timeout=timeout)
+    if cover and not _is_generic(cover):
+        return cover
+    return ""
+
+
+def fill_thumbs(items, workers=16, deadline=8.0, limit=20):
+    """首页是新闻门户，多数条目没有配图；并发去补封面，超时就放弃。
 
     2.3.4：
       * 只补前 limit 条（默认 20）。首页平铺最多 80 条，用户滚到后面时
         早就不在乎图了，全补等于白花 40 多个请求。
       * 线程从 8 提到 16：补图是纯 IO 等待，连接复用后单线程很闲，
         加线程能明显缩短总时间。
+
+    2.3.5：改用视频信息接口取真实封面（见 poster_via_info）。
+    首页那些板块的条目在视频页里没有配图，以前抓页面只能抓到通用分享图。
     """
     from concurrent.futures import TimeoutError as FutureTimeout
     from concurrent.futures import as_completed
@@ -228,7 +277,7 @@ def fill_thumbs(items, workers=16, deadline=6.0, limit=20):
     mapping = {}
     try:
         for item in targets:
-            mapping[pool.submit(_poster_of, item["url"])] = item
+            mapping[pool.submit(_cover_of, item)] = item
         try:
             for future in as_completed(mapping, timeout=deadline):
                 try:
@@ -467,6 +516,7 @@ _VSET_RECOMMEND_RE = re.compile(
     r'<a href="([^"]+)"[^>]*id="video_playlist_cont_(\d+)">(.*?)</a>', re.S
 )
 _VSET_ALBUM_RE = re.compile(r"(VID[A-Za-z][0-9A-Za-z]+)")
+_IMG_SRC_RE = re.compile(r'<img[^>]*\bsrc="([^"]*)"', re.S)
 
 
 def _search_pc(keyword, page, page_size, timeout=25):
@@ -581,7 +631,11 @@ def search_videosets(keyword):
     所以只能取整页来解析；条目形如：
         <a href="http://tv.cctv.com/2015/05/29/VIDA1432879954445219.shtml"
            ... class="image" title="熊出没之雪岭熊风">
-    返回 [{"title", "album", "url"}]，album 就是 VIDA… 那一串。
+        <img ... src="https://p5.img.cctvpic.com/fmspic/vms/image/…/VSET_xxx.jpg">
+
+    2.3.5：以前只取链接和标题，把紧跟其后的 <img src> 丢掉了，
+    所以搜索里的「视频集」条目全都没有缩略图。现在顺着 <a> 往后抓 img。
+    返回 [{"title", "album", "url", "thumb"}]，album 就是 VIDA… 那一串。
     """
     from urllib.parse import quote
 
@@ -595,6 +649,21 @@ def search_videosets(keyword):
 
     out, seen = [], set()
 
+    def thumb_after(link):
+        """从 <a> 标签结束处往后找紧邻的 <img src>。"""
+        i = page.find(link)
+        if i < 0:
+            return ""
+        chunk = page[i:i + 1200]
+        m = _IMG_SRC_RE.search(chunk)
+        if not m:
+            return ""
+        src = (m.group(1) or "").strip()
+        # 站方有 src="" 的空占位（onerror 里才填），这种直接丢掉
+        if not src or not src.startswith("http"):
+            return ""
+        return src
+
     def push(link, title):
         album = _VSET_ALBUM_RE.search(link or "")
         name = clean_text(title)
@@ -604,7 +673,12 @@ def search_videosets(keyword):
         if key in seen:
             return
         seen.add(key)
-        out.append({"title": name, "album": key, "url": link})
+        out.append({
+            "title": name,
+            "album": key,
+            "url": link,
+            "thumb": thumb_after(link),
+        })
 
     # 1) 页面顶部推荐的两个视频集（id="video_playlist_cont_1/2"）
     for match in _VSET_RECOMMEND_RE.finditer(page):

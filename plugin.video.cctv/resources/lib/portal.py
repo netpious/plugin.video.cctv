@@ -1555,27 +1555,64 @@ def sports_highlights(days=CBS_HIGHLIGHT_DAYS, progress=None):
 # ② 「全部视频结果」：逐条视频，原样铺开
 # 「XX（剧集）」，所以搜「熊出没」几乎什么都看不到。
 def search_grouped(keyword, page=1, page_size=20):
-    """视频搜索，返回 (items, total)。第 1 页先放视频集，再放视频。"""
+    """视频搜索，返回 (items, total)。第 1 页先放视频集，再放视频。
+
+    2.3.5：
+      * 视频集的简介以前写「视频集：XXX（点开看分集）」，现在直接用标题；
+      * 搜索页里有些视频集的 <img src> 是空占位（站方靠 JS 再填），
+        这些去专辑接口取第一集的封面补上。
+    """
     from . import cctv as _cctv
 
     items, total = _cctv.search(keyword, page, page_size, kind="video")
 
     out = []
     if page <= 1:
-        for vs in _cctv.search_videosets(keyword):
+        sets = _cctv.search_videosets(keyword)
+        # 只给缺封面的补，且最多补 12 个，免得一个关键词发几十个请求
+        missing = [vs for vs in sets if not vs.get("thumb")][:12]
+        if missing:
+            _fill_album_covers(missing)
+        for vs in sets:
             out.append(
                 {
                     "kind": "album",
                     "title": vs["title"],
                     "album": vs["album"],
                     "thumb": vs.get("thumb") or "",
-                    "plot": "视频集：%s（点开看分集）" % vs["title"],
+                    "plot": vs["title"],
                     "date": "",
                 }
             )
 
     out.extend(items)
     return out, total
+
+
+def _fill_album_covers(sets, workers=8):
+    """给缺封面的视频集补图：取专辑第一集的 thumb。
+
+    专辑页地址是 https://tv.cctv.com/<VIDA…>.shtml，实测直接 404，
+    所以只能走专辑接口，拿第一集自带的封面。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    def first_cover(vs):
+        try:
+            rows, _total = album_items(vs["album"], 1)
+        except Exception:
+            return
+        for row in rows:
+            thumb = (row.get("thumb") or "").strip()
+            if thumb.startswith("http"):
+                vs["thumb"] = thumb
+                return
+
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(first_cover, sets))
+    except Exception:
+        pass
 
 
 def search_audio(keyword, page=1, page_size=20):

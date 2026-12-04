@@ -34,6 +34,9 @@ HISTORY_CACHE = "history_cache.json"
 COLLECT_CACHE = "collect_cache.json"
 HISTORY_OFFLINE = "history_offline.json"
 
+# load() 的本次调用内记忆：(文件签名, 内容)。见 load() 的说明。
+_ACCOUNT_MEM = None
+
 ERRORS = {
     "-21018": "账号或密码错误",
     "-23003": "验证码校验失败，请重试",
@@ -88,15 +91,39 @@ def _write_json(name, data):
 
 
 def load():
+    """读账号信息（含 cookie）。
+
+    2.3.6：加了本次调用内的记忆。以前每次调用都读一遍 account.json 并解析 JSON，
+    而长按菜单要给每个条目建一次，片库 1161 条就是 1161 次读盘 + 解析
+    （实测光 is_logged_in 就占 2 秒多）。文件很小，但次数太多。
+    用 mtime + 文件大小判断有没有变，变了才重读。
+    """
+    global _ACCOUNT_MEM
+    try:
+        path = _path(ACCOUNT_FILE)
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        _ACCOUNT_MEM = None
+        return {}
+    if _ACCOUNT_MEM is not None and _ACCOUNT_MEM[0] == sig:
+        return _ACCOUNT_MEM[1]
     data = _read_json(ACCOUNT_FILE, {})
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        data = {}
+    _ACCOUNT_MEM = (sig, data)
+    return data
 
 
 def save(data):
+    global _ACCOUNT_MEM
+    _ACCOUNT_MEM = None
     return _write_json(ACCOUNT_FILE, data)
 
 
 def clear():
+    global _ACCOUNT_MEM
+    _ACCOUNT_MEM = None
     try:
         os.remove(_path(ACCOUNT_FILE))
     except OSError:

@@ -740,7 +740,7 @@ def _collect(handle, base, kodi, account, params):
         ok, message = False, "收藏失败：%s" % exc
     kodi.log("collect %s %s -> %s (%s)" % (act, source_id, ok, message))
     kodi.notify(message, error=not ok)
-    # 收藏状态变了，刷新一下列表让菜单项跟着变
+    # 收藏状态变了，刷新一下列表
     if ok:
         try:
             xbmc.executebuiltin("Container.Refresh")
@@ -1659,18 +1659,20 @@ def _search(handle, base, kodi, cctv, portal, params):
         return
 
     for it in items:
+        # 简介统一用标题本身，不再显示「视频集：XXX（点开看分集）」这类说明
+        plot = it.get("title") or ""
         if it.get("kind") == "album":
             kodi.add_folder(handle, base, it["title"], "album",
                             id=it["album"],
                             thumb=it.get("thumb") or None,
-                            plot=it.get("plot") or "")
+                            plot=plot)
             continue
         if not it.get("playable", True):
             continue
         kodi.add_playable(
             handle, base, it["title"], "play",
             thumb=it.get("thumb") or None,
-            plot=it.get("plot") or it["title"],
+            plot=plot,
             date=it.get("date") or "",
             duration=it.get("duration") or "",
             u=quote(it["url"], safe=""),
